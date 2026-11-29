@@ -1,5 +1,6 @@
 # Stat Charts
 ![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/biochaos/stat_charts/total?color=red)
+![Clones](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2Fbiochaos%2Fb3919823124a3f58ba5b6a08f0b5b84c%2Fraw%2Fbadge.json)
 
 Statistics for phpBB boards: posts, topics, thanks and members over time, by forum,
 member and topic, on a page of its own at `app.php/stats`.

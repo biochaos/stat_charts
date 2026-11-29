@@ -1,0 +1,48 @@
+# Keeps a running total of unique clones in a secret Gist, because GitHub's
+# traffic API only reports the last 14 days. The README badge reads badge.json
+# from that Gist through shields.io.
+#
+# Needs:
+#   secrets.TOKEN          - fine-grained token: this repo "Administration: read",
+#                            account "Gists: read and write"
+#   vars.GIST              - ID of the Gist holding clones.json and badge.json
+name: Clone count
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update clone count
+        env:
+          GH_TOKEN: ${{ secrets.TOKEN }}
+          GIST_ID: ${{ vars.GIST }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # Stored history: {"days": {"YYYY-MM-DD": {"count": n, "uniques": n}}}
+          gh api "gists/$GIST_ID" --jq '.files["clones.json"].content // "{}"' > history.json
+          gh api "repos/$REPO/traffic/clones" > latest.json
+
+          # The latest 14 days overwrite stored ones (today's count is still growing).
+          jq -s '
+            (.[0].days // {}) as $old
+            | {days: ($old + ([.[1].clones[] | {key: .timestamp[0:10], value: {count, uniques}}] | from_entries))}
+          ' history.json latest.json > clones.json
+
+          total=$(jq '[.days[].uniques] | add // 0' clones.json)
+          jq -n --arg n "$total" \
+            '{schemaVersion: 1, label: "clones", message: $n, color: "red"}' > badge.json
+
+          jq -n --rawfile h clones.json --rawfile b badge.json \
+            '{files: {"clones.json": {content: $h}, "badge.json": {content: $b}}}' \
+            | gh api -X PATCH "gists/$GIST_ID" --input - > /dev/null
+
+          echo "Unique clones: $total"
