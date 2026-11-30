@@ -153,11 +153,16 @@ class main
 			array_diff(array_keys($this->auth->acl_getf('f_read', true)), $this->user->get_passworded_forums())
 		);
 
-		// Member stats follow phpBB's profile permission, as the member list does.
-		if (($what === 'user' || $what === 'users') && !$this->auth->acl_get('u_viewprofile'))
+		// Member stats follow phpBB's profile permission, as the member list does:
+		// the member tab, the member search, and the member tab's tables.
+		$scope = $this->request->variable('scope', 'all');
+		$member_data = $what === 'user' || $what === 'users' || ($what === 'top' && $scope === 'user');
+		if ($member_data && !$this->auth->acl_get('u_viewprofile'))
 		{
 			return $this->json(['error' => 'no_profiles'], 403);
 		}
+
+		$viewer = (int) $this->user->data['user_id'];
 
 		switch ($what)
 		{
@@ -166,10 +171,21 @@ class main
 			break;
 
 			case 'top':
+				$id = $this->request->variable('id', 0);
+
+				// The member tables are for the members the member tab shows: active
+				// accounts, and the viewer's own (empty) tab before their first post
+				// has been through a rebuild.
+				if ($scope === 'user' && !($id === $viewer && $viewer != ANONYMOUS) && $this->reader->user($id) === null)
+				{
+					$data = null;
+					break;
+				}
+
 				$data = $this->reader->top(
 					$this->request->variable('widget', ''),
-					$this->request->variable('scope', 'all'),
-					$this->request->variable('id', 0),
+					$scope,
+					$id,
 					$this->day_param('from'),
 					$this->day_param('to'),
 					$this->request->variable('limit', 0)
@@ -177,7 +193,6 @@ class main
 			break;
 
 			case 'user':
-				$viewer = (int) $this->user->data['user_id'];
 				$user_id = $this->request->variable('id', 0);
 
 				if (!$user_id && $viewer == ANONYMOUS)

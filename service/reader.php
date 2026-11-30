@@ -33,8 +33,12 @@ use phpbb\textformatter\s9e\utils;
  * What names a topic or shows a post is checked live on every request, after
  * the cache: a topic soft-deleted, unapproved or moved into a forum the viewer
  * cannot read since the build drops out of every list, its tab answers "not
- * found", and post previews are read fresh (never cached). Only the counts
- * wait for the next rebuild.
+ * found", and post previews are read fresh (never cached). A topic's title,
+ * forum and forum name are always the current ones, never the build's. Its
+ * counts were built in the forum it was in then, so that forum must be
+ * readable too: a topic moved out of a forum the viewer cannot read stays
+ * hidden from them until the next rebuild. Only the counts wait for the next
+ * rebuild.
  */
 class reader
 {
@@ -88,6 +92,12 @@ class reader
 	/** @var string */
 	private $topics_table;
 
+	/** @var string */
+	private $forums_table;
+
+	/** @var string */
+	private $users_table;
+
 	/** @var array|null|false Memoised meta; false until read */
 	private $meta = false;
 
@@ -114,10 +124,14 @@ class reader
 		$posts_table,
 		colours $colours,
 		tables $tables,
-		$topics_table
+		$topics_table,
+		$forums_table,
+		$users_table
 	)
 	{
 		$this->topics_table = $topics_table;
+		$this->forums_table = $forums_table;
+		$this->users_table  = $users_table;
 		$this->colours      = $colours;
 		$this->tables       = $tables;
 		$this->db           = $db;
@@ -281,7 +295,7 @@ class reader
 		{
 			return null;
 		}
-		if ($scope === 'topic' && !$this->topic_readable((int) $id))
+		if ($scope === 'topic' && $this->readable_topic((int) $id) === null)
 		{
 			return null;
 		}
@@ -349,6 +363,7 @@ class reader
 		$rows = array_slice(array_values(array_filter($rows, function ($row) use ($live) {
 			return isset($live[$row['topic_id']]);
 		})), 0, $limit);
+		$rows = $this->with_topics($rows, $live);
 
 		return $widget === 'liked'
 			? $this->with_previews($rows, ($scope === 'all') ? self::PREVIEW_LONG : self::PREVIEW_SHORT)
@@ -358,13 +373,20 @@ class reader
 	/**
 	 * The user tab's header and series (U1-U3; its tables, U4-U5, come from
 	 * top() with a range). Totals are board-wide, like the post count on a
-	 * phpBB profile; the per-forum series names only forums the viewer can list.
+	 * phpBB profile. The per-day series covers only forums the viewer can
+	 * read, as core's search by author and "most active forum" do: when and how
+	 * much a member posts in a forum closed to the viewer is not shown.
 	 *
-	 * @return array|null Null when the user is unknown
+	 * @return array|null Null when the user is unknown, or not an active member
+	 *                    now (checked live, like topics)
 	 */
 	public function user($user_id)
 	{
 		$user_id = (int) $user_id;
+		if (!$this->live_members([$user_id]))
+		{
+			return null;
+		}
 		return $this->cached('user|' . $user_id, function () use ($user_id) {
 			$result = $this->db->sql_query($this->db->sql_build_query('SELECT', [
 				'SELECT'    => 'u.user_id, u.username, u.user_colour, t.posts, t.likes',
@@ -392,7 +414,8 @@ class reader
 				'totals'     => ['posts' => (int) $row['posts'], 'likes' => (int) $row['likes']],
 				'posts'      => $this->entity_series('SELECT day, forum_id, posts AS n
 					FROM ' . $this->table('posts_daily_user_forum') . '
-					WHERE user_id = ' . (int) $user_id),
+					WHERE ' . $this->readable_sql('forum_id') . '
+						AND user_id = ' . (int) $user_id),
 			];
 		});
 	}
@@ -423,25 +446,24 @@ class reader
 		if (!$topic_id)
 		{
 			$where = $this->live_topic_conditions();
-			$where[] = 'topic_id IN (SELECT topic_id FROM ' . $this->table('dim_topic') . ')';
+			$where[] = $this->readable_topics_sql();
 			$result = $this->db->sql_query('SELECT MAX(topic_id) AS id FROM ' . $this->topics_table . '
 				WHERE ' . implode(' AND ', $where));
 			$topic_id = (int) $this->db->sql_fetchfield('id');
 			$this->db->sql_freeresult($result);
 		}
 
-		if (!$this->topic_readable($topic_id))
+		$live = $this->readable_topic($topic_id);
+		if ($live === null)
 		{
 			return null;
 		}
 
-		return $this->cached('topic|' . $topic_id, function () use ($topic_id) {
+		$data = $this->cached('topic|' . $topic_id, function () use ($topic_id) {
 			$result = $this->db->sql_query($this->db->sql_build_query('SELECT', [
-				'SELECT' => 't.topic_id, t.forum_id, t.topic_title, t.topic_poster, t.poster_name,
-					t.topic_day, t.views, t.replies, f.forum_name',
-				'FROM'   => [$this->table('dim_topic') => 't', $this->table('dim_forum') => 'f'],
-				'WHERE'  => 't.topic_id = ' . (int) $topic_id . '
-					AND f.forum_id = t.forum_id',
+				'SELECT' => 't.topic_id, t.topic_poster, t.poster_name, t.topic_day, t.views, t.replies',
+				'FROM'   => [$this->table('dim_topic') => 't'],
+				'WHERE'  => 't.topic_id = ' . (int) $topic_id,
 			]));
 			$row = $this->db->sql_fetchrow($result);
 			$this->db->sql_freeresult($result);
@@ -461,14 +483,9 @@ class reader
 			}
 			$this->db->sql_freeresult($result);
 
-			$forum_entity = $this->groups()['forum_entity'];
 			return [
 				'topic'       => [
 					'id'        => $topic_id,
-					'title'     => $this->plain($row['topic_title']),
-					'forum_id'  => (int) $row['forum_id'],
-					'forum'     => $this->plain($row['forum_name']),
-					'entity'    => isset($forum_entity[(int) $row['forum_id']]) ? $forum_entity[(int) $row['forum_id']] : null,
 					'poster_id' => (int) $row['topic_poster'],
 					'poster'    => $this->plain($row['poster_name']),
 					'day'       => (int) $row['topic_day'],
@@ -478,6 +495,16 @@ class reader
 				'posts'       => ['d' => $days, 'v' => $counts],
 			];
 		});
+		if ($data === null)
+		{
+			return null;
+		}
+
+		// The title and forum as they are now, not as built.
+		$current = $this->with_topics([['topic_id' => $topic_id]], [$topic_id => $live])[0];
+		unset($current['topic_id']);
+		$data['topic'] = array_merge($data['topic'], $current);
+		return $data;
 	}
 
 	/**
@@ -486,16 +513,16 @@ class reader
 	 */
 	public function topics()
 	{
+		// Topics built in a forum the viewer can read (cached), then checked
+		// live, with their current title and forum.
 		$all = $this->cached('topics', function () {
-			$out = ['id' => [], 'title' => [], 'forum_id' => [], 'replies' => []];
-			$result = $this->db->sql_query('SELECT topic_id, topic_title, forum_id, replies FROM ' . $this->table('dim_topic') . '
+			$out = ['id' => [], 'replies' => []];
+			$result = $this->db->sql_query('SELECT topic_id, replies FROM ' . $this->table('dim_topic') . '
 				WHERE ' . $this->readable_sql('forum_id') . '
 				ORDER BY topic_id');
 			while ($row = $this->db->sql_fetchrow($result))
 			{
 				$out['id'][] = (int) $row['topic_id'];
-				$out['title'][] = $this->plain($row['topic_title']);
-				$out['forum_id'][] = (int) $row['forum_id'];
 				$out['replies'][] = (int) $row['replies'];
 			}
 			$this->db->sql_freeresult($result);
@@ -508,10 +535,10 @@ class reader
 		{
 			if (isset($live[$topic_id]))
 			{
-				foreach (array_keys($out) as $column)
-				{
-					$out[$column][] = $all[$column][$i];
-				}
+				$out['id'][] = $topic_id;
+				$out['title'][] = $live[$topic_id]['title'];
+				$out['forum_id'][] = $live[$topic_id]['forum_id'];
+				$out['replies'][] = $all['replies'][$i];
 			}
 		}
 		return $out;
@@ -519,11 +546,12 @@ class reader
 
 	/**
 	 * The user search list (U0), columnar, by name. Only active members, as in
-	 * phpBB's member list: not bots, the anonymous account or inactive accounts.
+	 * phpBB's member list: not bots, the anonymous account or inactive accounts,
+	 * as they are now (checked live, after the cache).
 	 */
 	public function users()
 	{
-		return $this->cached('users', function () {
+		$all = $this->cached('users', function () {
 			$out = ['id' => [], 'name' => []];
 			$result = $this->db->sql_query('SELECT user_id, username FROM ' . $this->table('dim_user') . '
 				WHERE ' . $this->members_sql('user_type') . '
@@ -536,6 +564,18 @@ class reader
 			$this->db->sql_freeresult($result);
 			return $out;
 		});
+
+		$live = $this->live_members();
+		$out = ['id' => [], 'name' => []];
+		foreach ($all['id'] as $i => $user_id)
+		{
+			if (isset($live[$user_id]))
+			{
+				$out['id'][] = $user_id;
+				$out['name'][] = $all['name'][$i];
+			}
+		}
+		return $out;
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -553,7 +593,7 @@ class reader
 			FROM ' . $this->table('dim_topic') . '
 			WHERE ' . implode(' AND ', $where) . '
 			ORDER BY views DESC, topic_id DESC', $limit);
-		return $this->with_topics($this->fetch_ranked($result, 'topic_id'), 'views');
+		return $this->fetch_ranked($result, 'topic_id', 'views');
 	}
 
 	/**
@@ -569,7 +609,7 @@ class reader
 			GROUP BY topic_id
 			ORDER BY n DESC, topic_id DESC';
 		$result = $this->db->sql_query_limit($sql, $limit);
-		return $this->with_topics($this->fetch_ranked($result, 'topic_id'), 'posts');
+		return $this->fetch_ranked($result, 'topic_id', 'posts');
 	}
 
 	/** Likes received in the range, counted on the day they were given. */
@@ -593,7 +633,6 @@ class reader
 		}
 		$this->db->sql_freeresult($result);
 
-		$rows = $this->with_topics($rows, null);
 		$names = $this->user_names(array_column($rows, 'poster_id'));
 		foreach ($rows as &$row)
 		{
@@ -732,54 +771,34 @@ class reader
 		return array_values($rows);
 	}
 
-	private function fetch_ranked($result, $id_column)
+	private function fetch_ranked($result, $id_column, $value_name)
 	{
 		$rows = [];
 		while ($row = $this->db->sql_fetchrow($result))
 		{
-			$rows[] = [$id_column => (int) $row[$id_column], 'n' => (int) $row['n']];
+			$rows[] = [$id_column => (int) $row[$id_column], $value_name => (int) $row['n']];
 		}
 		$this->db->sql_freeresult($result);
 		return $rows;
 	}
 
 	/**
-	 * Adds title, forum and entity to rows carrying topic_id; renames the
-	 * ranking column "n" to $value_name when given.
+	 * Adds the current title, forum and entity to rows carrying topic_id, from
+	 * live_topics(): never cached, so a topic moved or renamed since the build
+	 * shows where and what it is now.
+	 *
+	 * @param array $live live_topics() for these rows
 	 */
-	private function with_topics(array $rows, $value_name)
+	private function with_topics(array $rows, array $live)
 	{
-		if (!$rows)
-		{
-			return [];
-		}
-
-		$result = $this->db->sql_query($this->db->sql_build_query('SELECT', [
-			'SELECT' => 't.topic_id, t.topic_title, t.forum_id, f.forum_name',
-			'FROM'   => [$this->table('dim_topic') => 't', $this->table('dim_forum') => 'f'],
-			'WHERE'  => $this->db->sql_in_set('t.topic_id', array_column($rows, 'topic_id')) . '
-				AND f.forum_id = t.forum_id',
-		]));
-		$topics = [];
-		while ($row = $this->db->sql_fetchrow($result))
-		{
-			$topics[(int) $row['topic_id']] = $row;
-		}
-		$this->db->sql_freeresult($result);
-
 		$forum_entity = $this->groups()['forum_entity'];
 		foreach ($rows as &$row)
 		{
-			$topic = isset($topics[$row['topic_id']]) ? $topics[$row['topic_id']] : null;
-			$row['title'] = $topic ? $this->plain($topic['topic_title']) : null;
-			$row['forum_id'] = $topic ? (int) $topic['forum_id'] : null;
-			$row['forum'] = $topic ? $this->plain($topic['forum_name']) : null;
-			$row['entity'] = ($topic && isset($forum_entity[(int) $topic['forum_id']])) ? $forum_entity[(int) $topic['forum_id']] : null;
-			if ($value_name !== null)
-			{
-				$row[$value_name] = $row['n'];
-				unset($row['n']);
-			}
+			$topic = isset($live[$row['topic_id']]) ? $live[$row['topic_id']] : null;
+			$row['title'] = $topic ? $topic['title'] : null;
+			$row['forum_id'] = $topic ? $topic['forum_id'] : null;
+			$row['forum'] = $topic ? $topic['forum'] : null;
+			$row['entity'] = ($topic && isset($forum_entity[$topic['forum_id']])) ? $forum_entity[$topic['forum_id']] : null;
 		}
 		unset($row);
 		return $rows;
@@ -1028,13 +1047,25 @@ class reader
 		return 'topic_id IN (SELECT topic_id FROM ' . $this->table('dim_topic') . ' WHERE ' . $this->readable_sql('forum_id') . ')';
 	}
 
-	/** The topic is in the stats and, right now, approved in a forum the viewer can read. */
-	private function topic_readable($topic_id)
+	/**
+	 * The topic was built in a forum the viewer can read (its counts come from
+	 * there), and right now it is approved in a forum the viewer can read.
+	 *
+	 * @return array|null Its live_topics() entry, or null
+	 */
+	private function readable_topic($topic_id)
 	{
-		$result = $this->db->sql_query('SELECT 1 AS found FROM ' . $this->table('dim_topic') . ' WHERE topic_id = ' . (int) $topic_id);
+		$result = $this->db->sql_query('SELECT 1 AS found FROM ' . $this->table('dim_topic') . '
+			WHERE ' . $this->readable_sql('forum_id') . '
+				AND topic_id = ' . (int) $topic_id);
 		$in_stats = (bool) $this->db->sql_fetchfield('found');
 		$this->db->sql_freeresult($result);
-		return $in_stats && isset($this->live_topics([(int) $topic_id])[(int) $topic_id]);
+		if (!$in_stats)
+		{
+			return null;
+		}
+		$live = $this->live_topics([(int) $topic_id]);
+		return isset($live[(int) $topic_id]) ? $live[(int) $topic_id] : null;
 	}
 
 	/**
@@ -1042,7 +1073,7 @@ class reader
 	 * topic, in a forum the stats cover and the viewer can read.
 	 *
 	 * @param int[]|null $topic_ids Null for every such topic
-	 * @return array [topic_id => true]
+	 * @return array [topic_id => ['title' => current title, 'forum_id' => current forum, 'forum' => its current name]]
 	 */
 	private function live_topics(?array $topic_ids = null)
 	{
@@ -1050,30 +1081,41 @@ class reader
 		{
 			return [];
 		}
-		$where = $this->live_topic_conditions();
+		$where = $this->live_topic_conditions('t.');
+		$where[] = 'f.forum_id = t.forum_id';
 		if ($topic_ids !== null)
 		{
-			$where[] = $this->db->sql_in_set('topic_id', array_values(array_unique(array_map('intval', $topic_ids))));
+			$where[] = $this->db->sql_in_set('t.topic_id', array_values(array_unique(array_map('intval', $topic_ids))));
 		}
-		$result = $this->db->sql_query('SELECT topic_id FROM ' . $this->topics_table . '
-			WHERE ' . implode(' AND ', $where));
+		$result = $this->db->sql_query($this->db->sql_build_query('SELECT', [
+			'SELECT' => 't.topic_id, t.topic_title, t.forum_id, f.forum_name',
+			'FROM'   => [$this->topics_table => 't', $this->forums_table => 'f'],
+			'WHERE'  => implode(' AND ', $where),
+		]));
 		$live = [];
 		while ($row = $this->db->sql_fetchrow($result))
 		{
-			$live[(int) $row['topic_id']] = true;
+			$live[(int) $row['topic_id']] = [
+				'title'    => $this->plain($row['topic_title']),
+				'forum_id' => (int) $row['forum_id'],
+				'forum'    => $this->plain($row['forum_name']),
+			];
 		}
 		$this->db->sql_freeresult($result);
 		return $live;
 	}
 
-	/** @return string[] Conditions on phpbb_topics for live_topics() */
-	private function live_topic_conditions()
+	/**
+	 * @param string $alias The topics table's alias with its dot, or ''
+	 * @return string[] Conditions on phpbb_topics for live_topics()
+	 */
+	private function live_topic_conditions($alias = '')
 	{
 		$covered = array_map('intval', array_column($this->forum_snapshot(), 'forum_id'));
 		return [
-			$this->db->sql_in_set('forum_id', array_values(array_intersect(array_keys($this->readable), $covered)), false, true),
-			'topic_visibility = ' . ITEM_APPROVED,
-			'topic_moved_id = 0',
+			$this->db->sql_in_set($alias . 'forum_id', array_values(array_intersect(array_keys($this->readable), $covered)), false, true),
+			$alias . 'topic_visibility = ' . ITEM_APPROVED,
+			$alias . 'topic_moved_id = 0',
 		];
 	}
 
@@ -1081,6 +1123,35 @@ class reader
 	private function members_sql($column)
 	{
 		return $this->db->sql_in_set($column, [USER_NORMAL, USER_FOUNDER]);
+	}
+
+	/**
+	 * Accounts that are active members now, in phpbb_users (not as built): one
+	 * deactivated since the build leaves the member tab and search at once.
+	 *
+	 * @param int[]|null $user_ids Null for every active member
+	 * @return array [user_id => true]
+	 */
+	private function live_members(?array $user_ids = null)
+	{
+		if ($user_ids !== null && !$user_ids)
+		{
+			return [];
+		}
+		$where = [$this->members_sql('user_type')];
+		if ($user_ids !== null)
+		{
+			$where[] = $this->db->sql_in_set('user_id', array_values(array_unique(array_map('intval', $user_ids))));
+		}
+		$result = $this->db->sql_query('SELECT user_id FROM ' . $this->users_table . '
+			WHERE ' . implode(' AND ', $where));
+		$live = [];
+		while ($row = $this->db->sql_fetchrow($result))
+		{
+			$live[(int) $row['user_id']] = true;
+		}
+		$this->db->sql_freeresult($result);
+		return $live;
 	}
 
 	private function grouping_mode()

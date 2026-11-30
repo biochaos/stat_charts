@@ -54,6 +54,8 @@ services:
             - '@biochaos.statcharts.colours'
             - '@biochaos.statcharts.tables'
             - '%tables.topics%'
+            - '%tables.forums%'
+            - '%tables.users%'
 
     biochaos.statcharts.palettes:
         class: biochaos\statcharts\service\palettes
