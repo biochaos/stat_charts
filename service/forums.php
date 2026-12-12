@@ -9,6 +9,7 @@
 namespace biochaos\statcharts\service;
 
 use phpbb\config\config;
+use phpbb\config\db_text;
 use phpbb\db\driver\driver_interface;
 
 /**
@@ -55,7 +56,18 @@ class forums
 	/** @return int[] The excluded forums as configured (their descendants not included) */
 	public function configured_exclusions()
 	{
-		return array_values(array_filter(array_map('intval', explode(',', (string) $this->config['statcharts_excluded_forums']))));
+		// config_text, as a config value holds 255 characters. The old config value
+		// is read until the migration has moved it (new files, database not yet
+		// migrated), so that no excluded forum is taken into a build meanwhile.
+		// Made here, not injected: a board updated in place still has its compiled
+		// container, which would call a changed constructor with the old arguments.
+		$config_text = new db_text($this->db, CONFIG_TEXT_TABLE);
+		$list = $config_text->get('statcharts_excluded_forums');
+		if ($list === null)
+		{
+			$list = $this->config['statcharts_excluded_forums'];
+		}
+		return array_values(array_filter(array_map('intval', explode(',', (string) $list))));
 	}
 
 	/**

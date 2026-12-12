@@ -170,7 +170,7 @@ class main_module
 
 			case 'data':
 				$excluded = array_values(array_unique(array_filter($this->request->variable('excluded', [0]))));
-				$this->config->set('statcharts_excluded_forums', implode(',', $excluded));
+				$this->container->get('config_text')->set('statcharts_excluded_forums', implode(',', $excluded));
 				$this->config->set('statcharts_count_anonymous', $this->request->variable('count_anonymous', 0) ? 1 : 0);
 				$this->colours->sync(false);
 				return 'ACP_STATCHARTS_SAVED_REBUILD';
@@ -217,7 +217,9 @@ class main_module
 		/** @var \biochaos\statcharts\service\rebuild $rebuild */
 		$rebuild = $this->container->get('biochaos.statcharts.rebuild');
 		$limit = (int) ini_get('max_execution_time');
-		$result = $rebuild->run($limit > 0 ? max(1, min(5, $limit / 3)) : 5);
+		// "Restart from the beginning" sends this until a run accepts it.
+		$restart = (bool) $this->request->variable('restart', 0);
+		$result = $rebuild->run($limit > 0 ? max(1, min(5, $limit / 3)) : 5, null, $restart);
 		$status = $rebuild->status();
 		$json->send([
 			'result'   => $result,

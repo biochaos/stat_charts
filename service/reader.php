@@ -300,8 +300,8 @@ class reader
 			return null;
 		}
 
-		// Lists that name topics keep spare rows, so a topic hidden since the
-		// build can be dropped below and the list still filled.
+		// Lists that name topics keep spare rows, so a topic or post hidden since
+		// the build can be dropped below and the list still filled.
 		$names_topics = in_array($widget, ['viewed', 'active', 'liked'], true);
 		$fetch = $names_topics ? $limit + self::SPARE : $limit;
 
@@ -360,14 +360,21 @@ class reader
 			return $rows;
 		}
 		$live = $this->live_topics(array_column($rows, 'topic_id'));
-		$rows = array_slice(array_values(array_filter($rows, function ($row) use ($live) {
+		$rows = array_filter($rows, function ($row) use ($live) {
 			return isset($live[$row['topic_id']]);
-		})), 0, $limit);
-		$rows = $this->with_topics($rows, $live);
+		});
 
-		return $widget === 'liked'
-			? $this->with_previews($rows, ($scope === 'all') ? self::PREVIEW_LONG : self::PREVIEW_SHORT)
-			: $rows;
+		// A post hidden or moved out of reach since the build has no preview, and
+		// leaves the list too. Before the cut, so that spare rows fill its place.
+		if ($widget === 'liked')
+		{
+			$rows = $this->with_previews($rows, ($scope === 'all') ? self::PREVIEW_LONG : self::PREVIEW_SHORT);
+			$rows = array_filter($rows, function ($row) {
+				return $row['preview'] !== null;
+			});
+		}
+
+		return $this->with_topics(array_slice(array_values($rows), 0, $limit), $live);
 	}
 
 	/**
@@ -644,7 +651,7 @@ class reader
 
 	/**
 	 * The posts' previews, read live and never cached: a post hidden or moved
-	 * since the build shows no text (posts_for_preview()).
+	 * since the build gets none (posts_for_preview()), and top() drops its row.
 	 */
 	private function with_previews(array $rows, $length)
 	{

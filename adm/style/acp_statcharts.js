@@ -449,23 +449,29 @@
 
 	const build = root.querySelector('.sc-build');
 	const buildButton = build.querySelector('.sc-build-button');
+	const restartButton = build.querySelector('.sc-restart-button');
 	const progress = build.querySelector('.sc-progress');
 	const buildStatus = build.querySelector('.sc-build-status');
 	const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-	buildButton.addEventListener('click', async () => {
+	const runBuild = async (restart) => {
 		buildButton.disabled = true;
+		restartButton.disabled = true;
 		progress.hidden = false;
 		buildStatus.textContent = t('BUILDING');
 		const url = root.getAttribute('data-rebuild-url').replace(/&amp;/g, '&');
 		try {
 			for (;;) {
-				const response = await fetch(url, {credentials: 'same-origin', headers: {'X-Requested-With': 'XMLHttpRequest'}});
+				const response = await fetch(restart ? url + '&restart=1' : url, {credentials: 'same-origin', headers: {'X-Requested-With': 'XMLHttpRequest'}});
 				const step = await response.json();
 				if (step.error) {
 					throw new Error(step.error);
 				}
 				progress.value = step.progress;
+				// Once a run has taken the restart, carry on with what it started.
+				if (step.result !== 'locked') {
+					restart = false;
+				}
 				if (step.done) {
 					buildStatus.textContent = t('BUILT');
 					location.reload();
@@ -480,8 +486,12 @@
 		} catch (e) {
 			buildStatus.textContent = t('BUILD_FAILED');
 			buildButton.disabled = false;
+			restartButton.disabled = false;
+			restartButton.hidden = false;
 		}
-	});
+	};
+	buildButton.addEventListener('click', () => runBuild(false));
+	restartButton.addEventListener('click', () => runBuild(true));
 
 	/* ------------------------------------------------------------------ */
 

@@ -622,7 +622,7 @@ class rebuild
 		$this->transaction(function () use ($lo, $hi) {
 			$this->consolidate('posts_daily_forum', ['day', 'forum_id'], 'posts', $lo, $hi);
 			$this->consolidate('posts_daily_user_forum', ['day', 'user_id', 'forum_id'], 'posts', $lo, $hi);
-			$this->consolidate('posts_daily_topic', ['day', 'topic_id', 'forum_id'], 'posts', $lo, $hi);
+			$this->consolidate_topic_posts($lo, $hi);
 			$this->consolidate('posts_daily_topic_user', ['day', 'topic_id', 'user_id'], 'posts', $lo, $hi);
 			$this->set_state(self::STEP_POSTS_MERGE, $hi);
 		});
@@ -924,6 +924,22 @@ class rebuild
 			FROM ' . $this->tables->stage($name) . '
 			WHERE ' . $in_range . '
 			GROUP BY ' . $key_list);
+	}
+
+	/**
+	 * consolidate() for posts_daily_topic, whose key is topic and day: a topic
+	 * moved between two post chunks is staged under both its forums. Every row
+	 * takes the forum dim_topic has, which the permission checks go by; the
+	 * staged one stands in for a topic dim_topic does not hold.
+	 */
+	private function consolidate_topic_posts($lo, $hi)
+	{
+		$this->db->sql_query('INSERT INTO ' . $this->build('posts_daily_topic') . ' (day, topic_id, forum_id, posts)
+			SELECT s.day, s.topic_id, COALESCE(MAX(d.forum_id), MAX(s.forum_id)), SUM(s.posts)
+			FROM ' . $this->tables->stage('posts_daily_topic') . ' s
+			LEFT JOIN ' . $this->build('dim_topic') . ' d ON d.topic_id = s.topic_id
+			WHERE s.day >= ' . (int) $lo . ' AND s.day < ' . (int) $hi . '
+			GROUP BY s.day, s.topic_id');
 	}
 
 	private function empty_staging()
