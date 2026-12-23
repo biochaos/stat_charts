@@ -871,12 +871,26 @@ class reader
 	 */
 	private function preview($xml, $length)
 	{
-		$full = $this->squash($this->text_utils->clean_formatting($xml));
-		$body = $this->squash($this->text_utils->clean_formatting($this->text_utils->remove_bbcode($xml, 'quote')));
+		if (preg_match('#^<[rt][ >]#', $xml))
+		{
+			$full = $this->squash($this->text_utils->clean_formatting($xml));
+			$body = $this->squash($this->text_utils->clean_formatting($this->text_utils->remove_bbcode($xml, 'quote')));
+		}
+		else
+		{
+			// Not converted by the text reparser yet (a board updated from 3.1
+			// or older): the old bbcode text, which the text utils cannot read.
+			strip_bbcode($xml);
+			$full = $body = $this->squash($this->plain($xml));
+		}
 
 		$prefix = (utf8_substr($full, 0, 10) !== utf8_substr($body, 0, 10)) ? '...' : '';
 
 		$body = $this->squash(preg_replace('#https?://\S+#u', ' ' . $this->language->lang('STATCHARTS_LINK_ELIDED') . ' ', $body));
+		// As on the topic page and in search, and before the cut, so that a word
+		// is not split before it can match. The viewer's own setting applies:
+		// previews are read live and never cached.
+		$body = censor_text($body);
 		if (utf8_strlen($body) > $length)
 		{
 			$body = utf8_substr($body, 0, $length) . '...';
@@ -1103,7 +1117,7 @@ class reader
 		while ($row = $this->db->sql_fetchrow($result))
 		{
 			$live[(int) $row['topic_id']] = [
-				'title'    => $this->plain($row['topic_title']),
+				'title'    => $this->plain(censor_text($row['topic_title'])),
 				'forum_id' => (int) $row['forum_id'],
 				'forum'    => $this->plain($row['forum_name']),
 			];

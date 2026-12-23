@@ -319,8 +319,12 @@ class rebuild
 
 	private function set_state($step, $cursor)
 	{
-		$this->config->set('statcharts_rebuild_step', $step, false);
-		$this->config->set('statcharts_rebuild_cursor', $cursor, false);
+		// Together, so a process killed between the two cannot leave a cursor
+		// that belongs to the other step.
+		$this->transaction(function () use ($step, $cursor) {
+			$this->config->set('statcharts_rebuild_step', $step, false);
+			$this->config->set('statcharts_rebuild_cursor', $cursor, false);
+		});
 		$this->state['step'] = $step;
 		$this->state['cursor'] = $cursor;
 	}
@@ -338,7 +342,8 @@ class rebuild
 		}
 
 		list($allowed, $excluded) = $this->forums->sets();
-		return isset($this->params['set']) && $this->params['set'] !== $this->tables->live_set()
+		return isset($this->params['set']) && $this->params['set'] !== $this->live_set()
+			&& $this->params['has_thanks'] === $this->db_tools->sql_table_exists($this->thanks_table)
 			&& $this->params['timezone'] === $this->board_timezone()
 			&& $this->params['allowed'] === $allowed
 			&& $this->params['excluded'] === $excluded
@@ -369,7 +374,7 @@ class rebuild
 			'max_post_id' => $max_post_id,
 			'has_thanks'  => $this->db_tools->sql_table_exists($this->thanks_table),
 			// The idle set, built into and then made live.
-			'set'         => tables::other_set($this->tables->live_set()),
+			'set'         => tables::other_set($this->live_set()),
 
 			'count_anonymous' => $this->count_anonymous(),
 		];
@@ -394,7 +399,27 @@ class rebuild
 	private function board_timezone()
 	{
 		$timezone = (string) $this->config['board_timezone'];
-		return in_array($timezone, \DateTimeZone::listIdentifiers(), true) ? $timezone : 'UTC';
+		try
+		{
+			// Also accepts the valid zones listIdentifiers() leaves out (Europe/Kiev,
+			// Asia/Calcutta, Etc/GMT+1 ...), as core does.
+			new \DateTimeZone($timezone);
+			return $timezone;
+		}
+		catch (\Exception $e)
+		{
+			return 'UTC';
+		}
+	}
+
+	/**
+	 * The live set as the database has it now. The config loaded at the start of
+	 * the request is stale when another process finished a build meanwhile, and
+	 * a build would then empty the set that is live.
+	 */
+	private function live_set()
+	{
+		return $this->read_config_value('statcharts_live_set') === 'b' ? 'b' : 'a';
 	}
 
 	/**

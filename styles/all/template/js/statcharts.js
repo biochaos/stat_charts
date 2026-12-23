@@ -1274,7 +1274,7 @@
 		};
 	}
 
-	async function renderUser(view, ov, id) {
+	async function renderUser(view, ov, id, stale) {
 		const meta = ov.meta;
 		const search = searchBox(t('USER_SEARCH'), async () => {
 			const list = await api('users');
@@ -1283,6 +1283,10 @@
 		view.append(h('div', {class: 'sc-toolbar'}, search.el));
 
 		const data = await api('user', id ? {id: id} : {});
+		// A newer tab was asked for while this one waited: it owns the view now.
+		if (stale()) {
+			return;
+		}
 		if (!data.user) {
 			view.append(message(t('USER_PICK')));
 			return;
@@ -1314,7 +1318,7 @@
 		}
 	}
 
-	async function renderTopic(view, ov, id) {
+	async function renderTopic(view, ov, id, stale) {
 		const meta = ov.meta;
 		const groups = displayGroups(ov);
 		const entities = ov.entities.filter((entity) => entity.id !== 0);
@@ -1355,11 +1359,17 @@
 		try {
 			data = await api('topic', id ? {id: id} : {});
 		} catch (e) {
+			if (stale()) {
+				return;
+			}
 			if (e.status === 404) {
 				view.append(message(t('TOPIC_NOT_FOUND')));
 				return;
 			}
 			throw e;
+		}
+		if (stale()) {
+			return;
 		}
 		const topic = data.topic;
 		const group = (topic.entity !== null && groupOfEntity(groups, topic.entity)) || {colour: P.slots[0], opacity: 1};
@@ -1474,7 +1484,7 @@
 			renderPageBar(ov.meta);
 			view.replaceChildren();
 			const renderers = {general: renderGeneral, forum: renderForum, topic: renderTopic, user: renderUser};
-			await renderers[state.tab](view, ov, state.id);
+			await renderers[state.tab](view, ov, state.id, () => ticket !== rendering);
 		} catch (e) {
 			if (ticket === rendering) {
 				view.replaceChildren(failure(e));
