@@ -3,7 +3,7 @@
 	"type": "phpbb-extension",
 	"description": "Board statistics: posts, topics, thanks and members over time, by forum, member and topic.",
 	"homepage": "https://github.com/biochaos/stat_charts",
-	"version": "1.0.5",
+	"version": "1.1.0",
 	"time": "2027-01-01",
 	"license": "GPL-2.0-only",
 	"authors": [

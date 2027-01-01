@@ -6,4 +6,4 @@ biochaos_statcharts_data:
     path: /stats/data/{what}
     defaults: { _controller: biochaos.statcharts.controller:data }
     requirements:
-        what: overview|top|user|topic|topics|users
+        what: overview|summary|top|user|topic|topics|users

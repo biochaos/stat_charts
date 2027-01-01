@@ -1133,9 +1133,49 @@
 		return range.key === 'all' ? t('MOST_VIEWED') : t('MOST_VIEWED_RANGE', {range: rangeLabel(range)});
 	}
 
+	/**
+	 * The two lines under a tab's heading: everything there is, and what the
+	 * page's range holds. A card's own range does not move them.
+	 */
+	function summaryLines(meta, scope, id) {
+		const key = scope === 'topic' ? 'TOPIC' : 'SUMMARY';
+		const suffix = meta.has_likes ? '' : '_NOLIKES';
+		const total = h('p', {class: 'sc-total'});
+		const range = h('p', {class: 'sc-total-range'});
+		let latest = 0;
+		const apply = async (spec) => {
+			const ticket = ++latest;
+			const custom = spec.key === 'custom' ? [dayOfIso(spec.from), dayOfIso(spec.to)] : null;
+			const days = rangeDays(spec.key, meta, custom);
+			// Each count in its own words, singular for one.
+			const count = (what, n) => t(what + (n === 1 ? '_ONE' : ''), {n: nf.format(n)});
+			const line = (name, n) => t(key + '_' + name + suffix,
+				{posts: count('N_POSTS', n.posts), topics: count('IN_TOPICS', n.topics || 0), likes: count('N_LIKES', n.likes || 0)});
+			try {
+				const data = await api('summary', {scope: scope, id: id, from: days[0], to: days[1]});
+				if (ticket === latest) {
+					total.textContent = line('TOTAL', data.total);
+					range.textContent = line('RANGE', data.range);
+				}
+			} catch (e) {
+				if (ticket === latest) {
+					total.textContent = t('ERROR');
+					range.textContent = '';
+				}
+			}
+		};
+		// Moved by the page's selector, like a card.
+		pageRange.cards.set('summary', {apply: apply});
+		apply(pageRange.spec);
+		return h('div', {class: 'sc-summary'}, total, range);
+	}
+
 	function renderGeneral(view, ov) {
 		const meta = ov.meta;
 		const groups = displayGroups(ov);
+		view.append(h('div', {class: 'sc-heading'},
+			h('h3', {text: t('WHOLE_BOARD')}),
+			summaryLines(meta, 'all', 0)));
 		const lines = (series) => groups.map((group) => ({name: group.name, colour: group.colour, opacity: group.opacity,
 			series: dense(group.ids.map((id) => series[id]), meta.first_day, meta.as_of_day)}));
 
@@ -1201,13 +1241,12 @@
 			return;
 		}
 		const group = groupOfEntity(groups, entity.id);
-		const totals = ov.totals[entity.id] || {posts: 0, topics: 0};
 
 		view.append(
 			h('div', {class: 'sc-toolbar'}, h('label', null, t('FORUM_SELECT') + ' ', select)),
 			h('div', {class: 'sc-heading'},
 				h('h3', null, swatch(group), entity.name),
-				h('p', {text: t('FORUM_HEADER', {posts: nf.format(totals.posts), topics: nf.format(totals.topics)})})));
+				summaryLines(meta, 'forum', entity.id)));
 
 		const grid = h('div', {class: 'sc-grid'});
 		view.append(grid);
@@ -1295,7 +1334,7 @@
 		const groups = displayGroups(ov);
 		view.append(h('div', {class: 'sc-heading'},
 			h('h3', {style: data.user.colour ? 'color:#' + data.user.colour : null, text: data.user.name}),
-			h('p', {text: t('USER_HEADER', {posts: nf.format(data.totals.posts), likes: nf.format(data.totals.likes)})})));
+			summaryLines(meta, 'user', data.user.id)));
 
 		const grid = h('div', {class: 'sc-grid'});
 		view.append(grid);
@@ -1380,7 +1419,8 @@
 				poster: userCell(topic.poster_id, topic.poster),
 				date: fmtDay(topic.day),
 				forum: topic.entity ? tabLink('forum', topic.entity, topic.forum) : topic.forum,
-			}))));
+			})),
+			summaryLines(meta, 'topic', topic.id)));
 
 		const grid = h('div', {class: 'sc-grid'});
 		view.append(grid);

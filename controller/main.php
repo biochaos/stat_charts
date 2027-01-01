@@ -29,8 +29,11 @@ class main
 		'USERS', 'USERS_REGISTERED', 'USERS_POSTED', 'ACTIVE_7D', 'ACTIVE_7D_EXPLAIN',
 		'MOST_VIEWED', 'MOST_VIEWED_RANGE', 'MOST_ACTIVE', 'MOST_LIKED',
 		'COL_TOPIC', 'COL_TOPICS', 'COL_FORUM', 'COL_USER', 'COL_POST', 'COL_VIEWS', 'COL_POSTS', 'COL_LIKES', 'COL_SHARE', 'COL_MONTH',
-		'FORUM_SELECT', 'FORUM_NOT_IN_STATS', 'FORUM_HEADER',
-		'USER_SEARCH', 'USER_PICK', 'USER_NOT_FOUND', 'USER_HEADER', 'USER_TOP_TOPICS', 'NO_PROFILES',
+		'FORUM_SELECT', 'FORUM_NOT_IN_STATS', 'WHOLE_BOARD',
+		'N_POSTS_ONE', 'N_POSTS', 'IN_TOPICS_ONE', 'IN_TOPICS', 'N_LIKES_ONE', 'N_LIKES',
+		'SUMMARY_TOTAL', 'SUMMARY_TOTAL_NOLIKES', 'SUMMARY_RANGE', 'SUMMARY_RANGE_NOLIKES',
+		'TOPIC_TOTAL', 'TOPIC_TOTAL_NOLIKES', 'TOPIC_RANGE', 'TOPIC_RANGE_NOLIKES',
+		'USER_SEARCH', 'USER_PICK', 'USER_NOT_FOUND', 'USER_TOP_TOPICS', 'NO_PROFILES',
 		'TOPIC_SEARCH', 'TOPIC_ALL_FORUMS', 'SORT_TITLE', 'SORT_REPLIES', 'TOPIC_NOT_FOUND', 'TOPIC_HEADER',
 		'TOPIC_ACTIVITY', 'TOPIC_ACTIVITY_ZOOM', 'TOPIC_TOP_USERS', 'FORUM_TOP_USERS', 'FORUM_TOP_LIKED',
 		'GO', 'OTHER', 'HIDDEN', 'OPEN_ON_FORUM', 'SESSION_EXPIRED', 'RELOAD',
@@ -102,7 +105,7 @@ class main
 		}
 
 		$urls = [];
-		foreach (['overview', 'top', 'user', 'topic', 'topics', 'users'] as $what)
+		foreach (['overview', 'summary', 'top', 'user', 'topic', 'topics', 'users'] as $what)
 		{
 			$urls[$what] = $this->helper->route('biochaos_statcharts_data', ['what' => $what]);
 		}
@@ -130,7 +133,7 @@ class main
 	}
 
 	/**
-	 * @param string $what overview | top | user | topic | topics | users
+	 * @param string $what overview | summary | top | user | topic | topics | users
 	 */
 	public function data($what)
 	{
@@ -156,7 +159,7 @@ class main
 		// Member stats follow phpBB's profile permission, as the member list does:
 		// the member tab, the member search, and the member tab's tables.
 		$scope = $this->request->variable('scope', 'all');
-		$member_data = $what === 'user' || $what === 'users' || ($what === 'top' && $scope === 'user');
+		$member_data = $what === 'user' || $what === 'users' || (($what === 'top' || $what === 'summary') && $scope === 'user');
 		if ($member_data && !$this->auth->acl_get('u_viewprofile'))
 		{
 			return $this->json(['error' => 'no_profiles'], 403);
@@ -168,6 +171,19 @@ class main
 		{
 			case 'overview':
 				$data = $this->reader->overview();
+			break;
+
+			case 'summary':
+				$id = $this->request->variable('id', 0);
+
+				// The same members as the member tables, below.
+				if ($scope === 'user' && !($id === $viewer && $viewer != ANONYMOUS) && $this->reader->user($id) === null)
+				{
+					$data = null;
+					break;
+				}
+
+				$data = $this->reader->summary($scope, $id, $this->day_param('from'), $this->day_param('to'));
 			break;
 
 			case 'top':

@@ -267,6 +267,126 @@ class reader
 	}
 
 	/**
+	 * The figures under a tab's heading: posts, topics and thanks, all time and
+	 * in a range.
+	 *
+	 * The board's and a forum's count what their charts count. A member's
+	 * all-time figures are board-wide, like the post count on a profile; their
+	 * ranged ones cover only the forums the viewer can read, or a one-day range
+	 * would say when they posted in the others.
+	 *
+	 * @param string   $scope all | forum (id = entity) | user | topic
+	 * @param int      $id    Scope id; ignored for "all"
+	 * @param int|null $from  First day, inclusive; null = the effective start
+	 * @param int|null $to    Last day, inclusive; null = the as-of day
+	 * @return array|null total and range, or null for an unknown scope or id
+	 */
+	public function summary($scope, $id, $from, $to)
+	{
+		$id = (int) $id;
+		$forum_ids = [];
+		if ($scope === 'all')
+		{
+			$forum_ids = array_keys($this->groups()['forum_entity']);
+		}
+		else if ($scope === 'forum')
+		{
+			foreach ($this->groups()['entities'] as $entity)
+			{
+				if ($entity['id'] === $id && $id !== 0)
+				{
+					$forum_ids = $entity['forums'];
+				}
+			}
+			if (!$forum_ids)
+			{
+				return null;
+			}
+		}
+		else if ($scope === 'topic')
+		{
+			if ($this->readable_topic($id) === null)
+			{
+				return null;
+			}
+		}
+		else if ($scope !== 'user')
+		{
+			return null;
+		}
+
+		$meta = $this->meta();
+		$from = $from === null ? $meta['start_day'] : max($meta['start_day'], (int) $from);
+		$to = $to === null ? $meta['as_of_day'] : min($meta['as_of_day'], (int) $to);
+
+		return $this->cached('summary|' . $scope . '|' . $id . '|' . $from . '|' . $to, function () use ($scope, $id, $forum_ids, $from, $to) {
+			$days = 'day BETWEEN ' . (int) $from . ' AND ' . (int) $to;
+
+			if ($scope === 'all' || $scope === 'forum')
+			{
+				$in_forums = $this->db->sql_in_set('forum_id', $forum_ids, false, true);
+				// Topics with a post in the range, or started in it: a topic with no
+				// counted post is in the forum's total, as in the topics pie chart.
+				$active = $in_forums . ' AND (topic_day BETWEEN ' . (int) $from . ' AND ' . (int) $to . '
+					OR topic_id IN (SELECT topic_id FROM ' . $this->table('posts_daily_topic') . '
+						WHERE ' . $in_forums . ' AND ' . $days . '))';
+				return [
+					'total' => [
+						'posts'  => $this->number('SUM(posts)', 'totals_forum', $in_forums),
+						'topics' => $this->number('SUM(topics)', 'totals_forum', $in_forums),
+						'likes'  => $this->number('SUM(likes)', 'totals_forum', $in_forums),
+					],
+					'range' => [
+						'posts'  => $this->number('SUM(posts)', 'posts_daily_forum', $in_forums . ' AND ' . $days),
+						'topics' => $this->number('COUNT(*)', 'dim_topic', $active),
+						'likes'  => $this->number('SUM(likes)', 'likes_daily_forum', $in_forums . ' AND ' . $days),
+					],
+				];
+			}
+
+			if ($scope === 'user')
+			{
+				$member = 'user_id = ' . (int) $id;
+				$readable = $this->readable_sql('forum_id');
+				return [
+					'total' => [
+						'posts'  => $this->number('SUM(posts)', 'totals_user', $member),
+						'topics' => $this->number('COUNT(DISTINCT topic_id)', 'posts_daily_topic_user', $member),
+						'likes'  => $this->number('SUM(likes)', 'totals_user', $member),
+					],
+					'range' => [
+						'posts'  => $this->number('SUM(posts)', 'posts_daily_user_forum', $member . ' AND ' . $readable . ' AND ' . $days),
+						'topics' => $this->number('COUNT(DISTINCT topic_id)', 'posts_daily_topic_user', $member . ' AND ' . $this->readable_topics_sql() . ' AND ' . $days),
+						'likes'  => $this->number('SUM(likes)', 'likes_daily_post', 'poster_id = ' . (int) $id . ' AND ' . $readable . ' AND ' . $days),
+					],
+				];
+			}
+
+			$topic = 'topic_id = ' . (int) $id;
+			return [
+				'total' => [
+					'posts' => $this->number('SUM(posts)', 'posts_daily_topic', $topic),
+					'likes' => $this->number('SUM(likes)', 'likes_daily_post', $topic),
+				],
+				'range' => [
+					'posts' => $this->number('SUM(posts)', 'posts_daily_topic', $topic . ' AND ' . $days),
+					'likes' => $this->number('SUM(likes)', 'likes_daily_post', $topic . ' AND ' . $days),
+				],
+			];
+		});
+	}
+
+	/** One aggregate over a statistics table; 0 when no row matches. */
+	private function number($aggregate, $table, $where)
+	{
+		$result = $this->db->sql_query('SELECT ' . $aggregate . ' AS n FROM ' . $this->table($table) . '
+			WHERE ' . $where);
+		$value = (int) $this->db->sql_fetchfield('n');
+		$this->db->sql_freeresult($result);
+		return $value;
+	}
+
+	/**
 	 * A top-N table (SPEC section 8; widget inventory in section 15, 6).
 	 *
 	 * @param string   $widget viewed | active | liked | posters | liked_members
