@@ -1147,6 +1147,8 @@
 			const ticket = ++latest;
 			const custom = spec.key === 'custom' ? [dayOfIso(spec.from), dayOfIso(spec.to)] : null;
 			const days = rangeDays(spec.key, meta, custom);
+			// Over all time the second line would only repeat the first.
+			range.hidden = spec.key === 'all';
 			// Each count in its own words, singular for one.
 			const count = (what, n) => t(what + (n === 1 ? '_ONE' : ''), {n: nf.format(n)});
 			const line = (name, n) => t(key + '_' + name + suffix,
