@@ -890,7 +890,8 @@ class reader
 		// As on the topic page and in search, and before the cut, so that a word
 		// is not split before it can match. The viewer's own setting applies:
 		// previews are read live and never cached.
-		$body = censor_text($body);
+		// censor_text() works on escaped text and its replacements are stored escaped.
+		$body = $this->plain(censor_text(utf8_htmlspecialchars($body)));
 		if (utf8_strlen($body) > $length)
 		{
 			$body = utf8_substr($body, 0, $length) . '...';
